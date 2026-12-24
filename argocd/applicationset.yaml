@@ -1,5 +1,83 @@
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
-metadate:
-  name:
+metadata:
+  name: online-boutique
+  namespace: argocd
 spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/mazbur/azure-aks-platform.git
+        revision: main
+        files:
+          - path: microservices/values/*.yaml
+  # RollingSync orders rollout across generated Applications by sync wave label:
+  #   wave 0: redis-cart
+  #   wave 1: core backend services (default when argocd.syncWave is omitted)
+  #   wave 2: frontend
+  #   wave 3: loadgenerator
+  #
+  # Requires Progressive Syncs enabled on the ApplicationSet controller:
+  #   argocd-cmd-params-cm -> applicationsetcontroller.enable.progressive.syncs: "true"
+  #
+  # Note: When RollingSync is active, ArgoCD disables per-Application
+  # `syncPolicy.automated` and drives syncs step by step. If you do not enable
+  # Progressive Syncs, remove this `strategy` block and uncomment `automated`
+  # under `template.spec.syncPolicy`.
+  strategy:
+    type: RollingSync
+    rollingSync:
+      steps:
+        - matchExpressions:
+            - key: app.azure-aks-platform/sync-wave
+              operator: In
+              values:
+                - "0"
+          maxUpdate: 100%
+        - matchExpressions:
+            - key: app.azure-aks-platform/sync-wave
+              operator: In
+              values:
+                - "1"
+          maxUpdate: 100%
+        - matchExpressions:
+            - key: app.azure-aks-platform/sync-wave
+              operator: In
+              values:
+                - "2"
+          maxUpdate: 100%
+        - matchExpressions:
+            - key: app.azure-aks-platform/sync-wave
+              operator: In
+              values:
+                - "3"
+          maxUpdate: 100%
+  template:
+    metadata:
+      name: '{{ .path.basenameNormalized }}'
+      labels:
+        app.kubernetes.io/part-of: online-boutique
+        app.azure-aks-platform/sync-wave: '{{ dig "argocd" "syncWave" "1" . }}'
+      annotations:
+        argocd.argoproj.io/sync-wave: '{{ dig "argocd" "syncWave" "1" . }}'
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/mazbur/azure-aks-platform.git
+        targetRevision: main
+        path: microservices
+        helm:
+          releaseName: '{{ .path.basenameNormalized }}'
+          valueFiles:
+            - 'values/{{ .path.filename }}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: boutique
+      syncPolicy:
+        # Uncomment if removing `strategy: RollingSync` above:
+        # automated:
+        #   prune: true
+        #   selfHeal: true
+        syncOptions:
+          - CreateNamespace=true

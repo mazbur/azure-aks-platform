@@ -1,3 +1,7 @@
+argocd:
+  # Deploy frontend after backend services are healthy
+  syncWave: "2"
+
 deployment:
   name: frontend
   containerImage: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.1
@@ -60,3 +64,16 @@ service:
       port: 80
       targetPort: 8080
       protocol: TCP
+
+ingress:
+  enabled: true
+  className: webapprouting.kubernetes.azure.com
+  annotations: {}
+  hosts:
+    # Omit `host` to match any incoming hostname on the AKS App Routing IP.
+    # Set `host: online-boutique.example.com` once DNS is configured.
+    - paths:
+        - path: /
+          pathType: Prefix
+          servicePort: 80
+  tls: []

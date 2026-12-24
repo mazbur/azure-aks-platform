@@ -5,6 +5,9 @@ metadata:
   labels:
     {{- include "microservices.labels" . | nindent 4 }}
 spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.deployment.replicaCount | default 1 }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "microservices.selectorLabels" . | nindent 6 }}
@@ -25,6 +28,10 @@ spec:
       {{- end }}
       {{- with .Values.deployment.podSecurityContext }}
       securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.deployment.initContainers }}
+      initContainers:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:

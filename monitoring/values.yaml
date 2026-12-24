@@ -1,0 +1,142 @@
+# Values for prometheus-community/kube-prometheus-stack on AKS (learning cluster).
+# Sizing profile: lightweight & realistic (7d retention, 10Gi PVC, Alertmanager on).
+
+cleanPrometheusOperatorObjectNames: true
+
+# AKS manages the control plane (controller-manager, scheduler, etcd, kube-proxy)
+# and does not expose their metrics endpoints to user workloads. Disabling these
+# avoids permanent false-positive TargetDown / *Down alerts.
+kubeControllerManager:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+prometheus:
+  prometheusSpec:
+    retention: 7d
+    # Keep slightly below the 10Gi PVC size to prevent disk-full crashes.
+    retentionSize: "8GB"
+
+    # Discover ServiceMonitors, PodMonitors, and PrometheusRules across all
+    # namespaces without requiring the chart's release label.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        cpu: 1000m
+        memory: 1536Mi
+
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: managed-csi
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 10Gi
+
+alertmanager:
+  enabled: true
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: managed-csi
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 2Gi
+
+grafana:
+  enabled: true
+  # Never hardcode admin credentials in Git.
+  # Populate `grafana-admin-credentials` via Azure Key Vault CSI driver
+  # (see monitoring/keyvault-secretproviderclass.yaml.example) or External Secrets.
+  admin:
+    existingSecret: grafana-admin-credentials
+    userKey: admin-user
+    passwordKey: admin-password
+
+  # Sidecar auto-loads ConfigMaps labeled `grafana_dashboard: "1"` from any namespace.
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+
+  persistence:
+    enabled: true
+    storageClassName: managed-csi
+    accessModes:
+      - ReadWriteOnce
+    size: 5Gi
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 384Mi
+
+  ingress:
+    enabled: true
+    ingressClassName: webapprouting.kubernetes.azure.com
+    annotations: {}
+    # Replace with your DNS hostname and uncomment `tls` once cert-manager
+    # or Key Vault TLS integration is configured.
+    hosts:
+      - grafana.example.com
+    path: /
+    pathType: Prefix
+    # tls:
+    #   - secretName: grafana-tls
+    #     hosts:
+    #       - grafana.example.com
+    tls: []
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi

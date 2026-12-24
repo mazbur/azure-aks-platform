@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars (gitignored) and customize for your environment.
+resource_group_name          = "rg-aks-learning"
+location                     = "westeurope"
+vnet_name                    = "vnet-aks-learning"
+vnet_address_space           = ["10.0.0.0/16"]
+vnet_subnet_name             = "snet-aks-nodes"
+vnet_subnet_address_prefixes = ["10.0.0.0/22"]
+aks_cluster_name             = "aks-learning"
+
+aks_cluster_sku_tier                = "Free"
+aks_cluster_private_cluster_enabled = true
+aks_cluster_aad_rbac_group_ids      = ["<your-entra-group-object-id>"]
+
+tags = {
+  Environment = "learning"
+  Owner       = "tejas"
+}

@@ -1,53 +1,53 @@
 # azure-aks-platform
 
-A learning project that builds an end-to-end GitOps platform on Azure: a reusable
-Terraform module for AKS, a generic Helm chart that deploys the
+A portfolio/learning project that builds an end-to-end GitOps platform on Azure:
+a reusable Terraform module for AKS (plus a runnable example with remote state
+backend config), a generic Helm chart deploying the
 [Online Boutique](https://github.com/GoogleCloudPlatform/microservices-demo)
-microservices demo, and (in progress) an ArgoCD ApplicationSet that manages the
-whole application set from Git.
+microservices demo, ArgoCD manifests managing both workloads and observability
+from Git, Prometheus + Alertmanager + Grafana (`kube-prometheus-stack`) with
+AKS-aware defaults, and GitHub Actions CI workflows validating Helm, ArgoCD,
+monitoring manifests, and Terraform.
 
-> **Status: work in progress.** The Terraform module and the Helm chart are
-> usable. The ArgoCD layer and the CI pipeline are not finished yet — see
-> [Current status](#current-status).
+> **Status: complete (ArgoCD manifests only — ArgoCD installation/bootstrap is
+> intentionally out of scope).** See [Current status](#current-status).
 
 ---
 
 ## Architecture
 
 ```
-                    ┌─────────────────────────────────────────┐
-                    │  Git (this repo)                        │
-                    │                                         │
-                    │   microservices/        argocd/         │
-                    │   ├─ Chart.yaml         └─ application  │
-                    │   ├─ templates/            set.yaml     │
-                    │   └─ values/                            │
-                    │      ├─ frontend.yaml                   │
-                    │      ├─ cartservice.yaml                │
-                    │      └─ ... (12 total)                  │
-                    └────────────────┬────────────────────────┘
+                    ┌──────────────────────────────────────────┐
+                    │  Git (this repo)                         │
+                    │                                          │
+                    │   microservices/   monitoring/   argocd/ │
+                    │   ├─ Chart.yaml    ├─ values.yaml ├─ app │
+                    │   ├─ schema.json   ├─ manifests/  │  set │
+                    │   ├─ templates/    └─ kv-spc.ex   └─ mon │
+                    │   └─ values/ (12)                        │
+                    └────────────────┬─────────────────────────┘
                                      │  watches
                                      ▼
   ┌──────────────────────────────────────────────────────────────────┐
   │  AKS cluster  (provisioned by terraform-module/)                 │
   │                                                                  │
-  │   ┌────────────┐      renders one Application per values file    │
-  │   │  ArgoCD    │ ───────────────────────────────────────────┐    │
-  │   └────────────┘                                            │    │
-  │                                                             ▼    │
-  │   ┌──────────────────────────────────────────────────────────┐   │
-  │   │  Online Boutique                                         │   │
-  │   │                                                          │   │
-  │   │   frontend ──┬── productcatalogservice                   │   │
-  │   │              ├── currencyservice                         │   │
-  │   │              ├── cartservice ──── redis-cart             │   │
-  │   │              ├── recommendationservice                   │   │
-  │   │              ├── shippingservice                         │   │
-  │   │              ├── adservice                               │   │
-  │   │              └── checkoutservice ─┬── paymentservice     │   │
-  │   │                                   └── emailservice       │   │
-  │   │   loadgenerator ──> frontend                             │   │
-  │   └──────────────────────────────────────────────────────────┘   │
+  │   ┌────────────┐  RollingSync (0→1→2→3)   ┌───────────────────┐  │
+  │   │  ArgoCD    │ ───────────────────────> │ Online Boutique   │  │
+  │   │            │                          │ (ns: boutique)    │  │
+  │   │            │  multi-source + SSA      │ Ingress → frontend│  │
+  │   │            │ ─────────┐               │ + 10 services     │  │
+  │   └────────────┘          │               │ + loadgenerator   │  │
+  │                           ▼               └─────────▲─────────┘  │
+  │   ┌─────────────────────────────────────────────────┴─────────┐  │
+  │   │  Observability (ns: monitoring)                           │  │
+  │   │                                                           │  │
+  │   │   Prometheus (7d / 10Gi) ── scrapes kube-state-metrics    │  │
+  │   │     ├─ Alertmanager (2Gi)           & cAdvisor            │  │
+  │   │     └─ PrometheusRule (Online Boutique workload alerts)   │  │
+  │   │   Grafana (5Gi, AKS App Routing Ingress)                  │  │
+  │   │     ├─ Sidecar dashboard (Online Boutique — Overview)     │  │
+  │   │     └─ Admin creds via existingSecret (Key Vault CSI)     │  │
+  │   └───────────────────────────────────────────────────────────┘  │
   └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -66,14 +66,30 @@ whole application set from Git.
 │   ├── outputs.tf             Module outputs
 │   └── versions.tf            Terraform + provider constraints
 │
-├── microservices/             Generic Helm chart — one chart, many services
+├── examples/
+│   └── basic/                 Runnable root module calling ../../terraform-module
+│       ├── main.tf            Module invocation
+│       ├── providers.tf       AzureRM 5.x provider block
+│       ├── versions.tf        Terraform + provider constraints
+│       ├── backend.tf         Partial AzureRM remote state backend config
+│       ├── backend.hcl.example
+│       ├── variables.tf
+│       ├── outputs.tf
+│       └── terraform.tfvars.example
+│
+├── microservices/             Generic Helm chart (v0.2.0) — one chart, many services
 │   ├── Chart.yaml
 │   ├── values.yaml            Defaults / fallback only
+│   ├── values.schema.json     JSON Schema validation for values files
 │   ├── templates/
 │   │   ├── _helpers.tpl       Shared label + naming helpers
-│   │   ├── deployment.yaml
+│   │   ├── deployment.yaml    Supports replicaCount + initContainers
 │   │   ├── service.yaml
-│   │   └── serviceAccount.yaml
+│   │   ├── serviceAccount.yaml
+│   │   ├── ingress.yaml       Optional Ingress (AKS App Routing default)
+│   │   ├── hpa.yaml           Optional HorizontalPodAutoscaler (autoscaling/v2)
+│   │   ├── pdb.yaml           Optional PodDisruptionBudget (policy/v1)
+│   │   └── networkpolicy.yaml Optional NetworkPolicy (networking.k8s.io/v1)
 │   └── values/                One file per service — the per-service overrides
 │       ├── adservice.yaml
 │       ├── cartservice.yaml
@@ -88,11 +104,21 @@ whole application set from Git.
 │       ├── redis-cart.yaml
 │       └── shippingservice.yaml
 │
-├── argocd/
-│   └── applicationset.yaml    ArgoCD ApplicationSet (stub — not finished)
+├── monitoring/                Observability stack (kube-prometheus-stack)
+│   ├── values.yaml            AKS-tuned values (Prometheus, Alertmanager, Grafana)
+│   ├── keyvault-secretproviderclass.yaml.example  Key Vault CSI → Grafana secret
+│   └── manifests/
+│       ├── prometheus-rules.yaml                  Online Boutique alert rules
+│       └── grafana-dashboard-boutique.yaml        Provisioned Grafana dashboard
 │
+├── argocd/
+│   ├── applicationset.yaml    ArgoCD ApplicationSet (Git files generator + RollingSync)
+│   └── monitoring.yaml        Multi-source Application for kube-prometheus-stack
+│
+├── .pre-commit-config.yaml    YAML/JSON, Terraform, and Helm lint hooks
 └── .github/workflows/
-    └── helm/helm-ci.yml       Helm CI pipeline (broken — see Known gaps)
+    ├── helm-ci.yml            Helm, ArgoCD, kubeconform, dashboard JSON & monitoring CI
+    └── terraform-ci.yml       terraform fmt + validate + tflint
 ```
 
 ---
@@ -101,13 +127,16 @@ whole application set from Git.
 
 | Component | State | Notes |
 |---|---|---|
-| Terraform AKS module | ✅ Usable | Private cluster, workload identity, Azure CNI overlay |
-| Helm chart templates | ✅ Renders clean | `helm lint` passes, all 12 values files render |
-| Per-service values | ✅ All 12 present | Images pinned to Online Boutique `v0.10.1` |
-| ArgoCD ApplicationSet | 🚧 Stub | 5-line placeholder, not yet written |
-| Helm CI workflow | ❌ Broken | Wrong syntax, wrong location, invalid YAML |
-| Terraform backend | ❌ Not configured | No remote state — local state only |
-| Root module / examples | ❌ Missing | Module has no callable example |
+| Terraform AKS module | ✅ Complete | Private cluster, workload identity, Azure CNI overlay, Key Vault CSI |
+| Terraform example + backend | ✅ Complete | `examples/basic/` with partial `azurerm` remote backend |
+| Helm chart templates | ✅ Complete | Deployment (`initContainers`, `replicaCount`), Service, SA, Ingress, HPA, PDB, NetworkPolicy |
+| Helm values schema | ✅ Complete | `values.schema.json` (draft-07) |
+| Per-service values | ✅ Complete | All 12 services pinned to Online Boutique `v0.10.1`; Ingress on `frontend`, wait `initContainer` on `loadgenerator` |
+| ArgoCD ApplicationSet | ✅ Complete | Git files generator targeting `boutique`, `CreateNamespace=true`, `RollingSync` waves |
+| Observability (Prometheus & Grafana) | ✅ Complete | Multi-source ArgoCD `Application`, AKS-tuned `kube-prometheus-stack`, `PrometheusRule` alerts, Grafana dashboard, Key Vault CSI secret example |
+| CI workflows | ✅ Complete | `.github/workflows/helm-ci.yml` and `.github/workflows/terraform-ci.yml` |
+| Pre-commit hooks | ✅ Complete | Root `.pre-commit-config.yaml` covering YAML/JSON, Terraform, and Helm |
+| ArgoCD installation | ⏭ Out of scope | Only the Application / ApplicationSet manifests are managed in this repo |
 
 ---
 
@@ -116,49 +145,42 @@ whole application set from Git.
 | Tool | Version | Used for |
 |---|---|---|
 | Terraform | ≥ 1.9 | Provisioning the cluster |
-| AzureRM provider | ≥ 5.0.0 | — |
-| Helm | 3.x or 4.x | Rendering / installing the chart |
+| AzureRM provider | ≥ 5.0.0 | — (note: 5.x does not auto-register legacy Azure Resource Providers) |
+| Helm | 3.x or 4.x | Rendering / linting / installing charts |
+| kubeconform | ≥ 0.6 | Manifest & CRD schema validation (used in CI) |
 | kubectl | matching cluster | Cluster access |
 | Azure CLI | recent | Auth + `az aks get-credentials` |
-| pre-commit | optional | Terraform fmt/docs/tflint hooks |
+| pre-commit | optional | Local YAML/JSON/Terraform/Helm checks |
 
 ---
 
 ## Part 1 — Provision the cluster
 
-`terraform-module/` is a **module**, not a root configuration. Call it from your
-own root module:
-
-```hcl
-module "aks_platform" {
-  source = "github.com/mazbur/azure-aks-platform//terraform-module"
-
-  # Required
-  resource_group_name          = "rg-aks-learning"
-  location                     = "westeurope"
-  vnet_name                    = "vnet-aks"
-  vnet_address_space           = ["10.0.0.0/16"]
-  vnet_subnet_name             = "snet-aks-nodes"
-  vnet_subnet_address_prefixes = ["10.0.0.0/22"]
-  aks_cluster_name             = "aks-learning"
-
-  # Common overrides
-  aks_cluster_sku_tier                = "Free"
-  aks_cluster_private_cluster_enabled = true
-  aks_cluster_aad_rbac_group_ids      = ["<your-entra-group-object-id>"]
-
-  tags = {
-    Environment = "learning"
-    Owner       = "tejas"
-  }
-}
-```
+`terraform-module/` is a reusable **module**. Use `examples/basic/` as a starting
+point with remote state:
 
 ```bash
-terraform init
+cd examples/basic
+
+cp backend.hcl.example backend.hcl
+cp terraform.tfvars.example terraform.tfvars
+# Edit both files with your storage account, Entra group ID, and names
+
+terraform init -backend-config=backend.hcl
 terraform plan
 terraform apply
 ```
+
+For syntax validation without Azure credentials:
+
+```bash
+terraform -chdir=examples/basic init -backend=false
+terraform -chdir=examples/basic validate
+```
+
+> **Note for AzureRM 5.x:** Ensure `Microsoft.ContainerService`,
+> `Microsoft.Network`, and `Microsoft.KeyVault` are registered in your Azure
+> subscription before running `terraform apply`.
 
 ### What the module creates
 
@@ -177,7 +199,7 @@ terraform apply
 
 | Variable | Default | Why it matters |
 |---|---|---|
-| `aks_cluster_private_cluster_enabled` | `true` | The API server is **not reachable from the internet**. You need a jumpbox, VPN, Bastion, or self-hosted runner inside the VNet to run `kubectl` — this directly affects how you bootstrap ArgoCD. |
+| `aks_cluster_private_cluster_enabled` | `true` | The API server is **not reachable from the internet**. You need a jumpbox, VPN, Bastion, or self-hosted runner inside the VNet to run `kubectl`. |
 | `aks_cluster_local_account_disabled` | `true` | The `aks_cluster_kube_config` output will be **empty**. Use `az aks get-credentials` with Entra ID auth instead. |
 | `aks_cluster_azure_rbac_enabled` | `true` | Kubernetes RBAC is managed through Azure role assignments, not in-cluster `RoleBinding`s. |
 | `aks_cluster_sku_tier` | `"Free"` | No uptime SLA. Fine for learning, not for production. |
@@ -189,15 +211,15 @@ terraform apply
 | `aks_cluster_name`, `resource_group_name` | `az aks get-credentials` |
 | `aks_cluster_oidc_issuer_url` | Federating workload identities |
 | `aks_cluster_kubelet_identity_object_id` | Granting `AcrPull` on an ACR |
-| `aks_cluster_key_vault_secrets_provider_identity_client_id` | Key Vault access policies |
+| `aks_cluster_key_vault_secrets_provider_identity_client_id` | Key Vault access policies (e.g., Grafana secret sync) |
 | `aks_cluster_private_fqdn` | Private API server endpoint |
 
 Connect once applied:
 
 ```bash
 az aks get-credentials \
-  --resource-group "$(terraform output -raw resource_group_name)" \
-  --name "$(terraform output -raw aks_cluster_name)"
+  --resource-group "$(terraform -chdir=examples/basic output -raw resource_group_name)" \
+  --name "$(terraform -chdir=examples/basic output -raw aks_cluster_name)"
 ```
 
 ---
@@ -210,8 +232,9 @@ templates never change between services; only the values file does.
 ### How it is structured
 
 - `values.yaml` — schema and defaults only. Contains no service-specific data.
+- `values.schema.json` — draft-07 JSON Schema checked automatically by `helm lint` and `helm template`.
 - `values/<service>.yaml` — everything that differs per service: name, image,
-  ports, probes, env vars, resources.
+  ports, probes, env vars, resources, and optional Ingress/initContainers/sync wave.
 - `templates/_helpers.tpl` — generates labels and names so no values file has to
   repeat them.
 
@@ -228,23 +251,26 @@ templates never change between services; only the values file does.
 
 | Value | Default | Effect |
 |---|---|---|
-| `serviceAccount.create` | `true` | When `false`, no ServiceAccount is rendered — use when one already exists in the cluster (e.g. pre-bound to a workload identity) |
-| `service.enabled` | `true` | When `false`, no Service is rendered. Used by `loadgenerator`, which is a pure client |
-| `serviceAccount.annotations` | `{}` | Where `azure.workload.identity/client-id` goes when you wire up Workload Identity |
+| `argocd.syncWave` | `"1"` | Label value used by ArgoCD `RollingSync` (alphanumeric for K8s label validity) |
+| `serviceAccount.create` | `true` | When `false`, no ServiceAccount is rendered |
+| `serviceAccount.annotations` | `{}` | Where `azure.workload.identity/client-id` goes when wiring up Workload Identity |
+| `deployment.replicaCount` | `1` | Omitted automatically when `autoscaling.enabled` is `true` |
+| `deployment.initContainers` | `[]` | Init containers added to the pod spec (used by `loadgenerator`) |
+| `service.enabled` | `true` | When `false`, no Service is rendered (used by `loadgenerator`) |
+| `ingress.enabled` | `false` | Renders an `Ingress` (`className` defaults to `webapprouting.kubernetes.azure.com`) |
+| `autoscaling.enabled` | `false` | Renders a `HorizontalPodAutoscaler` (`autoscaling/v2`) |
+| `podDisruptionBudget.enabled` | `false` | Renders a `PodDisruptionBudget` (`policy/v1`) — set `minAvailable` or `maxUnavailable` |
+| `networkPolicy.enabled` | `false` | Renders a `NetworkPolicy` (`networking.k8s.io/v1`) |
 
 ### Render and install
 
 ```bash
-# Render a single service to stdout
-helm template frontend microservices -f microservices/values/frontend.yaml
-
-# Lint
-helm lint microservices -f microservices/values/frontend.yaml
-
-# Verify every service renders
+# Lint default values and every service strictly (including values.schema.json)
+helm lint microservices --strict
 for f in microservices/values/*.yaml; do
   svc=$(basename "$f" .yaml)
-  helm template "$svc" microservices -f "$f" >/dev/null \
+  helm lint microservices --strict -f "$f" \
+    && helm template "$svc" microservices -f "$f" --namespace boutique >/dev/null \
     && echo "✅ $svc" || echo "❌ $svc"
 done
 
@@ -256,90 +282,127 @@ helm install frontend microservices \
 
 ### Per-service notes
 
-| Service | Port | Notable |
-|---|---|---|
-| `frontend` | 8080 → svc 80 | Only HTTP service; HTTP probes on `/_healthz` |
-| `cartservice` | 7070 | Depends on `redis-cart` |
-| `productcatalogservice` | 3550 | |
-| `currencyservice` | 7000 | |
-| `paymentservice` | 50051 | |
-| `shippingservice` | 50051 | |
-| `emailservice` | 8080 | |
-| `checkoutservice` | 5050 | Fans out to 6 other services |
-| `recommendationservice` | 8080 | Higher memory (220 Mi / 450 Mi) — Python |
-| `adservice` | 9555 | Higher resources — JVM |
-| `redis-cart` | 6379 | `readOnlyRootFilesystem: false` — Redis writes to disk |
-| `loadgenerator` | — | `service.enabled: false`, no probes |
+| Service | Sync Wave | Port | Notable |
+|---|---|---|---|
+| `redis-cart` | `0` | 6379 | `readOnlyRootFilesystem: false` — Redis writes to disk |
+| `cartservice` | `1` | 7070 | Depends on `redis-cart` |
+| `productcatalogservice` | `1` | 3550 | |
+| `currencyservice` | `1` | 7000 | |
+| `paymentservice` | `1` | 50051 | |
+| `shippingservice` | `1` | 50051 | |
+| `emailservice` | `1` | 8080 | |
+| `checkoutservice` | `1` | 5050 | Fans out to 6 other services |
+| `recommendationservice` | `1` | 8080 | Higher memory (220 Mi / 450 Mi) — Python |
+| `adservice` | `1` | 9555 | Higher resources — JVM |
+| `frontend` | `2` | 8080 → svc 80 | Only HTTP service; HTTP probes on `/_healthz`; `Ingress` enabled (`webapprouting.kubernetes.azure.com`) |
+| `loadgenerator` | `3` | — | `service.enabled: false`, `frontend-check` initContainer |
 
 All gRPC services use `grpc_health_probe` exec probes; `frontend` uses HTTP and
 `redis-cart` uses a TCP socket probe.
 
 ---
 
-## Part 3 — ArgoCD (not finished)
+## Part 3 — ArgoCD ApplicationSet
 
-The intended design is **one ApplicationSet with a Git files generator**: each
-file in `microservices/values/` becomes one ArgoCD Application automatically.
+`argocd/applicationset.yaml` uses a **Git files generator** with `goTemplate: true`
+so each file under `microservices/values/` automatically becomes an ArgoCD
+`Application` in the `boutique` namespace (`CreateNamespace=true`).
 
-```yaml
-# argocd/applicationset.yaml — the shape it is heading toward
-apiVersion: argoproj.io/v1alpha1
-kind: ApplicationSet
-metadata:
-  name: online-boutique
-  namespace: argocd
-spec:
-  generators:
-    - git:
-        repoURL: https://github.com/mazbur/azure-aks-platform
-        revision: main
-        files:
-          - path: microservices/values/*.yaml    # each file → one Application
-  template:
-    spec:
-      source:
-        path: microservices
-        helm:
-          valueFiles:
-            - values/{{.path.filename}}          # relative to chart root
+- **Wave ordering (`RollingSync`)**:
+  - Wave `0`: `redis-cart`
+  - Wave `1`: core backend microservices (default when `argocd.syncWave` is omitted)
+  - Wave `2`: `frontend`
+  - Wave `3`: `loadgenerator`
+- **Progressive Syncs requirement**: `RollingSync` requires
+  `applicationsetcontroller.enable.progressive.syncs: "true"` in
+  `argocd-cmd-params-cm`.
+- **Auto-sync interaction**: When `RollingSync` is active, ArgoCD disables
+  per-Application `syncPolicy.automated` and drives syncs step by step. If you
+  run ArgoCD without Progressive Syncs enabled, remove the `strategy:` block in
+  `argocd/applicationset.yaml` and uncomment the `automated:` block
+  (`prune: true`, `selfHeal: true`).
+
+Apply once ArgoCD is installed in your cluster:
+
+```bash
+kubectl apply -f argocd/applicationset.yaml
 ```
 
-Because the values files live **inside** the chart directory, `valueFiles` paths
-are relative to the chart and a single-source Application works — no multi-source
-`$values` reference needed.
-
-Still to do:
-- [ ] Write the real ApplicationSet (`metadate` typo, empty `spec`)
-- [ ] Decide the destination namespace and add `CreateNamespace=true`
-- [ ] Add sync waves so `redis-cart` is healthy before `cartservice`
-- [ ] Pin `targetRevision` to a tag or SHA rather than `main`
-- [ ] Decide how ArgoCD itself gets installed (Terraform `helm_release` vs. manual)
-- [ ] Solve API server reachability for the bootstrap — the cluster is private
+> ArgoCD installation itself and private-cluster bootstrap access are
+> intentionally left out of scope of this repository.
 
 ---
 
-## Known gaps
+## Part 4 — Observability (Prometheus & Grafana)
 
-**CI workflow is non-functional.** `.github/workflows/helm/helm-ci.yml` has three
-separate problems:
-1. It sits in a **subdirectory** — GitHub Actions only discovers workflows
-   directly in `.github/workflows/`.
-2. It uses **Azure Pipelines syntax** (`trigger: include: branch:`) rather than
-   GitHub Actions (`on: push: branches:`).
-3. The path glob `- **/appHelmChart/templates/**` is **invalid YAML** — a scalar
-   starting with `*` is parsed as an alias. It also still references the old
-   `appHelmChart` directory name.
+`argocd/monitoring.yaml` is a **multi-source ArgoCD `Application`** that deploys
+the upstream `prometheus-community/kube-prometheus-stack` Helm chart (`96.9.1`)
+configured with [monitoring/values.yaml](monitoring/values.yaml), plus custom
+manifests in `monitoring/manifests/`, into the `monitoring` namespace.
 
-**Other gaps:**
-- No Terraform remote backend — state is local only
-- No root module or `examples/` directory to call the module
-- `pre-commit` config only covers `terraform-module/`; nothing lints the chart
-- No Ingress template — `frontend` is `ClusterIP`, so it is not reachable
-  externally yet
-- No HPA, PodDisruptionBudget, or NetworkPolicy templates
-- No `values.schema.json` or chart tests
-- Chart has no `initContainers` support, so `loadgenerator` cannot wait for
-  `frontend` the way the upstream manifest does
+### AKS-specific & production-minded design choices
+
+- **`ServerSideApply=true`** — Prometheus Operator CRDs exceed the 262 KB
+  client-side `last-applied-configuration` annotation limit; Server-Side Apply
+  avoids sync failures.
+- **Managed control-plane scrape exclusions** — `kubeControllerManager`,
+  `kubeEtcd`, `kubeScheduler`, and `kubeProxy` scraping are disabled because AKS
+  does not expose control-plane metrics endpoints to user pods, preventing
+  permanent false-positive `TargetDown` alerts.
+- **Lightweight, persistent sizing** — Prometheus `7d` retention / `8GB` size cap
+  on a `10Gi` `managed-csi` PVC, Alertmanager on `2Gi`, Grafana on `5Gi`, with
+  bounded resource requests/limits suitable for a 3-node AKS learning cluster.
+- **No hardcoded credentials** — Grafana reads admin credentials from the
+  `grafana-admin-credentials` Secret (`existingSecret`). See
+  [monitoring/keyvault-secretproviderclass.yaml.example](monitoring/keyvault-secretproviderclass.yaml.example)
+  to sync it from Azure Key Vault using the CSI driver enabled by
+  `terraform-module/`.
+- **Ingress ready for AKS App Routing** — Grafana Ingress defaults to
+  `ingressClassName: webapprouting.kubernetes.azure.com` with `grafana.example.com`
+  and a commented TLS block for cert-manager / Key Vault TLS.
+- **Real metrics without app instrumentation** — Online Boutique `v0.10.1` does
+  not expose custom Prometheus `/metrics` endpoints, so both the alert rules and
+  Grafana dashboard rely on `kube-state-metrics` and `cAdvisor` metrics that work
+  out of the box:
+  - **Alerts** ([monitoring/manifests/prometheus-rules.yaml](monitoring/manifests/prometheus-rules.yaml)):
+    `BoutiqueDeploymentUnavailable`, `BoutiquePodCrashLooping`,
+    `BoutiquePodNotReady`, `BoutiqueHighMemoryUsage`, `BoutiqueHighCPUThrottling`
+  - **Dashboard** ([monitoring/manifests/grafana-dashboard-boutique.yaml](monitoring/manifests/grafana-dashboard-boutique.yaml)):
+    auto-loaded by the Grafana sidecar (`grafana_dashboard: "1"` label) — covers
+    available deployments, restarts, CPU/memory usage, CPU throttling, and
+    available vs. desired replicas.
+
+Deploy the Secret first, then apply the ArgoCD Application:
+
+```bash
+# Quick learning setup (or use monitoring/keyvault-secretproviderclass.yaml.example)
+kubectl create namespace monitoring
+kubectl -n monitoring create secret generic grafana-admin-credentials \
+  --from-literal=admin-user=admin \
+  --from-literal=admin-password='<strong-password>'
+
+kubectl apply -f argocd/monitoring.yaml
+```
+
+---
+
+## Part 5 — CI & pre-commit
+
+- **[.github/workflows/helm-ci.yml](.github/workflows/helm-ci.yml)**: runs on
+  changes to `microservices/**`, `monitoring/**`, or `argocd/**`. Executes
+  `helm lint --strict` (default values + all 12 service files), renders each
+  service with `helm template` and validates via `kubeconform`, validates
+  `argocd/applicationset.yaml`, `argocd/monitoring.yaml`, and
+  `monitoring/manifests/*.yaml` against the CRD catalog, verifies embedded
+  Grafana dashboard JSON, and renders `monitoring/values.yaml` against the
+  upstream `kube-prometheus-stack` chart.
+- **[.github/workflows/terraform-ci.yml](.github/workflows/terraform-ci.yml)**:
+  runs on changes to `terraform-module/**` or `examples/**`. Runs
+  `terraform fmt -check -recursive`, `terraform init -backend=false && terraform validate`
+  for both `terraform-module` and `examples/basic`, and `tflint --recursive`.
+- **[.pre-commit-config.yaml](.pre-commit-config.yaml)**: local hooks for
+  YAML/JSON syntax, trailing whitespace, EOF fixers, `terraform_fmt`,
+  `terraform_docs`, `terraform_tflint`, and `helm lint --strict`.
 
 ---
 
@@ -347,12 +410,13 @@ separate problems:
 
 1. ~~Fix chart rendering~~ ✅
 2. ~~Add `_helpers.tpl` and per-service values~~ ✅
-3. Write the real ArgoCD ApplicationSet
-4. Fix and flesh out the Helm CI workflow (`helm lint` + `kubeconform`)
-5. Install ArgoCD and bootstrap the app set
-6. Add an Ingress for `frontend`
-7. Add a Terraform remote backend and a root module
-8. Compare against the upstream `helm-chart/` in `microservices-demo`
+3. ~~Write the real ArgoCD ApplicationSet with sync waves~~ ✅
+4. ~~Fix and expand CI workflows (`helm lint`, `kubeconform`, Terraform CI)~~ ✅
+5. ~~Add Ingress, `initContainers`, `values.schema.json`, HPA, PDB, and NetworkPolicy support~~ ✅
+6. ~~Add `examples/basic/` root module and remote backend config~~ ✅
+7. ~~Move and expand `.pre-commit-config.yaml`~~ ✅
+8. ~~Add Prometheus, Alertmanager, and Grafana via `kube-prometheus-stack` (ArgoCD multi-source)~~ ✅
+9. Optional future enhancement: OpenTelemetry Collector / Tempo tracing and Loki log aggregation
 
 ---
 
@@ -360,6 +424,11 @@ separate problems:
 
 - [Online Boutique (microservices-demo)](https://github.com/GoogleCloudPlatform/microservices-demo)
 - [ArgoCD ApplicationSet — Git generator](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Generators-Git/)
+- [ArgoCD ApplicationSet — Progressive Syncs (RollingSync)](https://argo-cd.readthedocs.io/en/stable/operator-manual/applicationset/Progressive-Syncs/)
+- [ArgoCD Multiple Sources for an Application](https://argo-cd.readthedocs.io/en/stable/user-guide/multiple_sources/)
+- [kube-prometheus-stack Helm chart](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack)
+- [AKS Key Vault Secrets Store CSI driver](https://learn.microsoft.com/en-us/azure/aks/csi-secrets-store-driver)
+- [AKS Application Routing add-on](https://learn.microsoft.com/en-us/azure/aks/app-routing)
 - [AKS Workload Identity](https://learn.microsoft.com/en-us/azure/aks/workload-identity-overview)
 - [Azure CNI overlay networking](https://learn.microsoft.com/en-us/azure/aks/azure-cni-overlay)
 - [Helm chart best practices](https://helm.sh/docs/chart_best_practices/)

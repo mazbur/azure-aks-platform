@@ -1,3 +1,7 @@
+argocd:
+  # Deploy Redis before backend services that depend on it
+  syncWave: "0"
+
 deployment:
   name: redis-cart
   containerImage: redis:alpine

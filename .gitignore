@@ -1,2 +1,8 @@
 **/.terraform.lock.hcl
 **/.terraform/**
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+backend.hcl
+!backend.hcl.example

@@ -1,0 +1,25 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+        exclude: ^microservices/templates/
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/antonbabenko/pre-commit-terraform
+    rev: v1.104.1
+    hooks:
+      - id: terraform_fmt
+      - id: terraform_docs
+      - id: terraform_tflint
+
+  - repo: local
+    hooks:
+      - id: helm-lint
+        name: helm lint microservices
+        entry: bash -c 'helm lint microservices --strict && for f in microservices/values/*.yaml; do helm lint microservices --strict -f "$f"; done'
+        language: system
+        pass_filenames: false
+        files: ^microservices/

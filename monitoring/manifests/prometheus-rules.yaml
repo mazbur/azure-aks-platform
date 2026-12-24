@@ -1,0 +1,97 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: online-boutique-alerts
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: online-boutique
+spec:
+  groups:
+    - name: online-boutique.workload-health
+      # Alert expressions use kube-state-metrics and cAdvisor metrics so they
+      # work out of the box with Online Boutique v0.10.1 (which does not expose
+      # custom Prometheus /metrics endpoints).
+      rules:
+        - alert: BoutiqueDeploymentUnavailable
+          expr: |
+            kube_deployment_status_replicas_available{namespace="boutique"}
+              < kube_deployment_spec_replicas{namespace="boutique"}
+          for: 5m
+          labels:
+            severity: critical
+            namespace: boutique
+          annotations:
+            summary: "Deployment {{ $labels.deployment }} has unavailable replicas"
+            description: >
+              Deployment {{ $labels.deployment }} in namespace boutique has fewer
+              available replicas ({{ $value }}) than desired for more than 5 minutes.
+
+        - alert: BoutiquePodCrashLooping
+          expr: |
+            increase(kube_pod_container_status_restarts_total{namespace="boutique"}[15m]) > 2
+          for: 5m
+          labels:
+            severity: critical
+            namespace: boutique
+          annotations:
+            summary: "Container {{ $labels.container }} is crash-looping"
+            description: >
+              Container {{ $labels.container }} in pod {{ $labels.pod }} (namespace
+              boutique) restarted {{ printf "%.0f" $value }} times in the last 15 minutes.
+
+        - alert: BoutiquePodNotReady
+          expr: |
+            max by (namespace, pod) (
+              kube_pod_status_ready{namespace="boutique", condition="true"}
+            ) == 0
+          for: 5m
+          labels:
+            severity: warning
+            namespace: boutique
+          annotations:
+            summary: "Pod {{ $labels.pod }} is not Ready"
+            description: >
+              Pod {{ $labels.pod }} in namespace boutique has not been Ready
+              for more than 5 minutes.
+
+        - alert: BoutiqueHighMemoryUsage
+          expr: |
+            (
+              sum by (namespace, pod, container) (
+                container_memory_working_set_bytes{namespace="boutique", container!="", container!="POD"}
+              )
+              /
+              sum by (namespace, pod, container) (
+                kube_pod_container_resource_limits{namespace="boutique", resource="memory"}
+              )
+            ) > 0.85
+          for: 10m
+          labels:
+            severity: warning
+            namespace: boutique
+          annotations:
+            summary: "High memory usage in {{ $labels.container }} ({{ $labels.pod }})"
+            description: >
+              Container {{ $labels.container }} in pod {{ $labels.pod }} is using
+              {{ humanizePercentage $value }} of its memory limit.
+
+        - alert: BoutiqueHighCPUThrottling
+          expr: |
+            (
+              sum by (namespace, pod, container) (
+                rate(container_cpu_cfs_throttled_periods_total{namespace="boutique", container!=""}[5m])
+              )
+              /
+              sum by (namespace, pod, container) (
+                rate(container_cpu_cfs_periods_total{namespace="boutique", container!=""}[5m])
+              )
+            ) > 0.25
+          for: 10m
+          labels:
+            severity: warning
+            namespace: boutique
+          annotations:
+            summary: "High CPU throttling in {{ $labels.container }} ({{ $labels.pod }})"
+            description: >
+              Container {{ $labels.container }} in pod {{ $labels.pod }} is being
+              CPU-throttled on {{ humanizePercentage $value }} of periods.

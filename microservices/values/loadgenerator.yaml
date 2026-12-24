@@ -1,6 +1,39 @@
+argocd:
+  # Deploy loadgenerator last, after frontend is healthy
+  syncWave: "3"
+
 deployment:
   name: loadgenerator
   containerImage: us-central1-docker.pkg.dev/google-samples/microservices-demo/loadgenerator:v0.10.1
+
+  # Wait until frontend responds before starting Locust load generation
+  initContainers:
+    - name: frontend-check
+      image: busybox:1.36
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        privileged: false
+        readOnlyRootFilesystem: true
+      command:
+        - /bin/sh
+        - -exc
+        - |
+          MAX_RETRIES=12
+          RETRY_INTERVAL=10
+          for i in $(seq 1 $MAX_RETRIES); do
+            echo "Attempt $i: Pinging frontend: http://frontend:80..."
+            STATUSCODE=$(wget --server-response --spider http://frontend:80 2>&1 | awk '/^  HTTP/{print $2}' | tail -n1)
+            if [ "$STATUSCODE" = "200" ]; then
+              echo "Frontend is reachable (HTTP $STATUSCODE)."
+              exit 0
+            fi
+            sleep $RETRY_INTERVAL
+          done
+          echo "ERROR: Could not reach frontend after $MAX_RETRIES retries."
+          exit 1
 
   # No containerPorts — loadgenerator is a client, it exposes no server port
 

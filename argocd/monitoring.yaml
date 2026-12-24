@@ -1,0 +1,37 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kube-prometheus-stack
+  namespace: argocd
+spec:
+  project: default
+  # Multi-source Application:
+  #   1. Upstream kube-prometheus-stack Helm chart configured with monitoring/values.yaml
+  #   2. This Git repo aliased as $values
+  #   3. Custom PrometheusRule + Grafana dashboard ConfigMap in monitoring/manifests/
+  sources:
+    - repoURL: https://prometheus-community.github.io/helm-charts
+      chart: kube-prometheus-stack
+      targetRevision: 96.9.1
+      helm:
+        releaseName: kube-prometheus-stack
+        valueFiles:
+          - $values/monitoring/values.yaml
+    - repoURL: https://github.com/mazbur/azure-aks-platform.git
+      targetRevision: main
+      ref: values
+    - repoURL: https://github.com/mazbur/azure-aks-platform.git
+      targetRevision: main
+      path: monitoring/manifests
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      # Required: Prometheus Operator CRDs exceed the 262 KB client-side
+      # kubectl.kubernetes.io/last-applied-configuration annotation limit.
+      - ServerSideApply=true

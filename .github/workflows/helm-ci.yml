@@ -1,0 +1,87 @@
+name: Helm & ArgoCD CI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "microservices/**"
+      - "monitoring/**"
+      - "argocd/**"
+      - ".github/workflows/helm-ci.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "microservices/**"
+      - "monitoring/**"
+      - "argocd/**"
+      - ".github/workflows/helm-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint, render, and validate manifests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Install kubeconform
+        env:
+          KUBECONFORM_VERSION: v0.6.7
+        run: |
+          curl -sSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kubeconform
+          kubeconform -v
+
+      - name: Lint default chart values
+        run: helm lint microservices --strict
+
+      - name: Lint and validate every service with kubeconform
+        run: |
+          set -euo pipefail
+          for f in microservices/values/*.yaml; do
+            svc=$(basename "$f" .yaml)
+            echo "=== Validating ${svc} ==="
+            helm lint microservices --strict -f "$f"
+            helm template "$svc" microservices -f "$f" --namespace boutique \
+              | kubeconform -strict -summary -kubernetes-version 1.31.0
+          done
+
+      - name: Validate ArgoCD manifests
+        run: |
+          kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            argocd/applicationset.yaml argocd/monitoring.yaml
+
+      - name: Validate monitoring manifests and Grafana dashboard JSON
+        run: |
+          kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            monitoring/manifests/*.yaml
+          python3 -c '
+          import json, yaml
+          with open("monitoring/manifests/grafana-dashboard-boutique.yaml") as f:
+              cm = yaml.safe_load(f)
+          for k, v in cm["data"].items():
+              json.loads(v)
+              print(f"Valid dashboard JSON: {k}")
+          '
+
+      - name: Render kube-prometheus-stack values against upstream chart
+        run: |
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo update
+          helm template kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+            --version 96.9.1 \
+            --namespace monitoring \
+            -f monitoring/values.yaml > /dev/null
